@@ -25,6 +25,8 @@ pub struct MeridianTools {
     /// The passphrases the operating system's keychain remembers, so reviews can be fetched after a restart.
     passphrases: crate::secrets::Passphrases,
     store: crate::store::Store,
+    /// The context the user chose for each working folder.
+    contexts: crate::contexts::Choices,
     /// Why the credential store could not be read at startup, shown by `meridian_setup` so it is not silent.
     store_warning: Option<String>,
 }
@@ -139,8 +141,10 @@ pub struct Fact {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct NextParams {
-    /// Meridian project (architecture context) ID, from `meridian_projects`.
-    pub project: String,
+    /// The context to use. Leave it out: the context the user chose for this folder is used. Naming another one is refused;
+    /// the user switches with `meridian_contexts` (`select`).
+    #[serde(alias = "project")]
+    pub context: Option<String>,
     /// Findings about the project: paths, counts, short summaries, and the text of architecture documents.
     #[serde(default)]
     pub observations: Vec<Observation>,
@@ -156,7 +160,9 @@ pub struct NextParams {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct SubmitParams {
-    pub project: String,
+    /// See `meridian_next`: normally left out.
+    #[serde(alias = "project")]
+    pub context: Option<String>,
     /// Facts to record. They enter the Architecture Model directly; there is no approval step.
     pub facts: Vec<Fact>,
     /// Model version from a previous read; the write fails if the model has moved on.
@@ -168,7 +174,9 @@ pub struct SubmitParams {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct EvaluateParams {
-    pub project: String,
+    /// See `meridian_next`: normally left out.
+    #[serde(alias = "project")]
+    pub context: Option<String>,
     /// Service to run: `review_full` (the whole project), `review_intermediate` (the changes since the last review, compared with the
     /// architecture and the last full review), or `extract_design` (read the design documents in `design_folder` and record the
     /// components they define, for the user to approve). Other services are not available through the MCP yet.
@@ -214,23 +222,33 @@ pub struct EvaluateParams {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct ModelParams {
-    pub project: String,
+    /// See `meridian_next`: normally left out.
+    #[serde(alias = "project")]
+    pub context: Option<String>,
     pub passphrase: Option<String>,
     /// The folder of the repository this project is, if it is not the connector's working directory.
     pub repo_path: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
-pub struct ProjectsParams {
-    /// `list` (default) shows the projects you can use; `create` makes a new one.
+pub struct ContextsParams {
+    /// `list` (default) shows the contexts you can use and which one this folder uses; `select` makes one the folder's
+    /// context (and remembers it); `create` makes a new one and selects it.
     pub action: Option<String>,
-    /// Project name (required for `create`).
+    /// For `select`: the ID of the context the user chose from the list.
+    #[serde(alias = "project")]
+    pub context: Option<String>,
+    /// Context name (required for `create`).
     pub name: Option<String>,
     /// Optional description for `create`.
     pub description: Option<String>,
-    /// For `create`: the Architecture Passphrase to set for the new project. It cannot be recovered
+    /// For `create`: the Architecture Passphrase to set for the new context. It cannot be recovered
     /// if lost, so ask the user to choose one (at least 8 characters).
     pub passphrase: Option<String>,
+    /// Required (true) for `select` and `create`: the user made this choice. Never set it for them: show them the list and ask.
+    pub chosen_by_user: Option<bool>,
+    /// The folder of the repository the context is for, if it is not the connector's working directory.
+    pub repo_path: Option<String>,
 }
 
 impl MeridianTools {
@@ -264,7 +282,14 @@ impl MeridianTools {
                 Arc::new(crate::review_sync::Ledger::open()),
             );
         }
-        Self { backend, session, sync_targets, passphrases, store, store_warning }
+        Self { backend, session, sync_targets, passphrases, store, contexts: crate::contexts::Choices::open(), store_warning }
+    }
+
+    /// The context a call works on: the one the user chose for this working folder. Refuses when none is chosen, or when the
+    /// call names a different one (switching is the user's choice, through `meridian_contexts`).
+    fn context_for(&self, given: Option<&str>, repo_path: Option<&str>) -> Result<String, String> {
+        let root = repo_root(repo_path)?;
+        crate::contexts::resolve(self.contexts.get(&root).as_ref(), given)
     }
 
     /// The backend accepted `passphrase` for `project`: note it for this run, and in the keychain for the next.
@@ -340,30 +365,87 @@ impl MeridianTools {
 
 #[tool_router]
 impl MeridianTools {
-    #[tool(description = "List the Meridian projects you can use (action `list`, the default), or \
-        create a new one (action `create`, with a name and a passphrase the user chooses). Call \
-        this first to get the `project` ID the other tools need.")]
-    async fn meridian_projects(&self, p: Parameters<ProjectsParams>) -> Result<CallToolResult, McpError> {
+    #[tool(description = "Meridian works on one context (a project's architecture) at a time, and nothing else runs until the \
+        user has chosen one. Call this first with action `list` (the default): it returns the contexts the user can use and \
+        which one this folder uses. SHOW THE LIST TO THE USER and ask which to use or whether to create a new one; never choose \
+        for them. Then call it with action `select` and the `context` ID, or `create` with a `name` and a passphrase the user \
+        chooses, each with `chosen_by_user: true`. The choice is remembered for this folder, so the next session continues \
+        there; to change it, list and select again.")]
+    async fn meridian_contexts(&self, p: Parameters<ContextsParams>) -> Result<CallToolResult, McpError> {
         let p = p.0;
+        let fail = |e: String| Ok(CallToolResult::error(vec![ContentBlock::text(e)]));
+        let root = match repo_root(p.repo_path.as_deref()) {
+            Ok(root) => root,
+            Err(e) => return fail(e),
+        };
+        let held = self.session.resolve(p.passphrase.clone());
         match p.action.as_deref().unwrap_or("list").to_ascii_lowercase().as_str() {
-            "list" => self.forward(Method::GET, "/projects".into(), None, None, false, None).await,
-            "create" => {
-                let Some(name) = p.name.filter(|n| !n.trim().is_empty()) else {
-                    return Ok(CallToolResult::error(vec![ContentBlock::text(
-                        "`name` is required to create a project.")]));
+            "list" => match self.backend.call(Method::GET, "/projects", None, None, false, None).await {
+                Reply::Ok(v) => {
+                    let chosen = self.contexts.get(&root);
+                    let out = json!({
+                        "contexts": v,
+                        "selectedForThisFolder": chosen,
+                        "instruction": "Show this list to the user and ask which context to use or whether to create a new one. \
+                            Do not choose for them. A context already selected for this folder is used until they choose another.",
+                    });
+                    self.finish(Reply::Ok(out), false)
+                }
+                other => self.finish(other, false),
+            },
+            "select" => {
+                if p.chosen_by_user != Some(true) {
+                    return fail("Show the user the list and ask which context to use; call again with `chosen_by_user: true` once they have chosen.".into());
+                }
+                let Some(id) = p.context.as_deref().map(str::trim).filter(|c| !c.is_empty()) else {
+                    return fail("`context` is required to select: the ID of the context the user chose from the list.".into());
                 };
-                self.forward(
-                    Method::POST,
-                    "/projects".into(),
-                    Some(json!({ "name": name, "description": p.description })),
-                    p.passphrase,
-                    false,
-                    None,
-                )
-                .await
+                match self.backend.call(Method::GET, "/projects", None, None, false, None).await {
+                    Reply::Ok(v) => {
+                        let Some((_, name)) = crate::contexts::entries(&v).into_iter().find(|(known, _)| known == id) else {
+                            return fail(format!("`{id}` is not one of the user's contexts. Call `list` and use an ID from it."));
+                        };
+                        let chosen = crate::contexts::Chosen { id: id.to_owned(), name };
+                        if let Err(e) = self.contexts.set(&root, chosen.clone()) {
+                            return fail(e);
+                        }
+                        self.finish(Reply::Ok(json!({ "selected": chosen, "folder": root.display().to_string() })), false)
+                    }
+                    other => self.finish(other, false),
+                }
             }
-            other => Ok(CallToolResult::error(vec![ContentBlock::text(format!(
-                "Unknown action `{other}`. Use `list` or `create`."))])),
+            "create" => {
+                if p.chosen_by_user != Some(true) {
+                    return fail("Ask the user whether to create a new context and what to call it; call again with `chosen_by_user: true` once they have said so.".into());
+                }
+                let Some(name) = p.name.clone().filter(|n| !n.trim().is_empty()) else {
+                    return fail("`name` is required to create a context.".into());
+                };
+                let reply = self
+                    .backend
+                    .call(
+                        Method::POST,
+                        "/projects",
+                        Some(json!({ "name": name, "description": p.description })),
+                        held.as_deref(),
+                        false,
+                        None,
+                    )
+                    .await;
+                if let Reply::Ok(v) = &reply {
+                    if let Some(id) = v.get("projectId").and_then(Value::as_str) {
+                        let chosen = crate::contexts::Chosen { id: id.to_owned(), name: Some(name) };
+                        if let Err(e) = self.contexts.set(&root, chosen.clone()) {
+                            return fail(e);
+                        }
+                        let mut out = v.clone();
+                        out["selected"] = json!(chosen);
+                        return self.finish(Reply::Ok(out), held.is_some());
+                    }
+                }
+                self.finish(reply, held.is_some())
+            }
+            other => fail(format!("Unknown action `{other}`. Use `list`, `select` or `create`.")),
         }
     }
 
@@ -408,11 +490,15 @@ impl MeridianTools {
         repeatedly until `done` is true.")]
     async fn meridian_next(&self, p: Parameters<NextParams>) -> Result<CallToolResult, McpError> {
         let p = p.0;
-        self.watch(&p.project, p.repo_path.as_deref());
+        let project = match self.context_for(p.context.as_deref(), p.repo_path.as_deref()) {
+            Ok(id) => id,
+            Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
+        };
+        self.watch(&project, p.repo_path.as_deref());
         let idempotent = !p.answers.is_empty();
         self.forward(
             Method::POST,
-            format!("/projects/{}/next", p.project),
+            format!("/projects/{}/next", project),
             Some(json!({ "observations": p.observations, "answers": p.answers })),
             p.passphrase,
             idempotent,
@@ -425,10 +511,14 @@ impl MeridianTools {
         Model directly; there is no approval step.")]
     async fn meridian_submit(&self, p: Parameters<SubmitParams>) -> Result<CallToolResult, McpError> {
         let p = p.0;
-        self.watch(&p.project, p.repo_path.as_deref());
+        let project = match self.context_for(p.context.as_deref(), p.repo_path.as_deref()) {
+            Ok(id) => id,
+            Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
+        };
+        self.watch(&project, p.repo_path.as_deref());
         self.forward(
             Method::POST,
-            format!("/projects/{}/submit", p.project),
+            format!("/projects/{}/submit", project),
             Some(json!({ "facts": p.facts })),
             p.passphrase,
             true,
@@ -456,7 +546,11 @@ impl MeridianTools {
         p: Parameters<EvaluateParams>,
     ) -> Result<CallToolResult, McpError> {
         let p = p.0;
-        self.watch(&p.project, p.repo_path.as_deref());
+        let project = match self.context_for(p.context.as_deref(), p.repo_path.as_deref()) {
+            Ok(id) => id,
+            Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
+        };
+        self.watch(&project, p.repo_path.as_deref());
         let held = self.session.resolve(p.passphrase.clone());
         let intermediate = is_intermediate(&p.service);
         let extract = is_extract_design(&p.service);
@@ -483,7 +577,7 @@ impl MeridianTools {
             None
         };
         if intermediate || sync_flag {
-            match self.fetch_evidence(&p.project, held.as_deref()).await {
+            match self.fetch_evidence(&project, held.as_deref()).await {
                 Ok(e) => stored = Some(e),
                 Err(reply) => return self.finish(reply, held.is_some()),
             }
@@ -516,7 +610,7 @@ impl MeridianTools {
                 Some(true) => match crate::change::collect_source(root) {
                     Ok(set) => {
                         let mut r = self
-                            .push_evidence(&p.project, held.as_deref(), set.files, Vec::new(), Some(set.revision), "before the review (source sent at the user's choice)")
+                            .push_evidence(&project, held.as_deref(), set.files, Vec::new(), Some(set.revision), "before the review (source sent at the user's choice)")
                             .await;
                         r["leftOut"] = json!(set.left_out);
                         sync_report.push(r);
@@ -532,7 +626,7 @@ impl MeridianTools {
             if let (Some(root), Some(evidence)) = (&root, &stored) {
                 match crate::change::reconcile(root, evidence) {
                     Ok(r) => sync_report.push(
-                        self.push_evidence(&p.project, held.as_deref(), r.files, r.removed, Some(r.revision), "before the review").await,
+                        self.push_evidence(&project, held.as_deref(), r.files, r.removed, Some(r.revision), "before the review").await,
                     ),
                     Err(e) => sync_report.push(json!({ "when": "before the review", "error": e })),
                 }
@@ -553,7 +647,7 @@ impl MeridianTools {
                         if let Some(evidence) = &stored {
                             match crate::change::reconcile(root, evidence) {
                                 Ok(r) => sync_report.push(
-                                    self.push_evidence(&p.project, held.as_deref(), r.files, r.removed, Some(r.revision), "history was rewritten").await,
+                                    self.push_evidence(&project, held.as_deref(), r.files, r.removed, Some(r.revision), "history was rewritten").await,
                                 ),
                                 Err(e) => sync_report.push(json!({ "when": "history was rewritten", "error": e })),
                             }
@@ -607,21 +701,21 @@ impl MeridianTools {
             json!({ "service": service })
         };
 
-        let path = format!("/projects/{}/evaluate", p.project);
+        let path = format!("/projects/{}/evaluate", project);
         let first = self
             .backend
             .call(Method::POST, &path, Some(body), held.as_deref(), true, None)
             .await;
         // The backend opened the project with it, so the passphrase is right for this project.
         if let (Reply::Ok(_), Some(pass)) = (&first, held.as_deref()) {
-            self.confirmed(&p.project, pass).await;
+            self.confirmed(&project, pass).await;
         }
         // A 202 carries an evaluationId; poll until the result is ready.
         let mut result = first;
         if let Reply::Ok(v) = &result {
             if v.get("status").and_then(Value::as_str) == Some("RUNNING") {
                 if let Some(id) = v.get("evaluationId").and_then(Value::as_str) {
-                    let poll = format!("/projects/{}/evaluations/{}", p.project, id);
+                    let poll = format!("/projects/{}/evaluations/{}", project, id);
                     let mut finished = None;
                     // A review is one long model call; wait up to fifteen minutes for it.
                     for _ in 0..450 {
@@ -658,7 +752,7 @@ impl MeridianTools {
         if reviewed && !quote_only {
             if let Some(c) = change.take() {
                 sync_report.push(
-                    self.push_evidence(&p.project, held.as_deref(), c.files, c.removed, Some(c.revision), "after the review").await,
+                    self.push_evidence(&project, held.as_deref(), c.files, c.removed, Some(c.revision), "after the review").await,
                 );
             }
         }
@@ -676,7 +770,7 @@ impl MeridianTools {
                 v["changeReviewed"] = json!(covered);
             }
         }
-        self.finish(save_review(result, &p), held.is_some())
+        self.finish(save_review(result, &p, &project), held.is_some())
     }
 
     /// The project's stored source evidence: what revision it reflects and each file's hash.
@@ -730,10 +824,14 @@ impl MeridianTools {
         findings, and decisions for the project.")]
     async fn meridian_model(&self, p: Parameters<ModelParams>) -> Result<CallToolResult, McpError> {
         let p = p.0;
-        self.watch(&p.project, p.repo_path.as_deref());
+        let project = match self.context_for(p.context.as_deref(), p.repo_path.as_deref()) {
+            Ok(id) => id,
+            Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
+        };
+        self.watch(&project, p.repo_path.as_deref());
         self.forward(
             Method::GET,
-            format!("/projects/{}/model?include=completeness,questions,findings,decisions", p.project),
+            format!("/projects/{}/model?include=completeness,questions,findings,decisions", project),
             None,
             p.passphrase,
             false,
@@ -751,7 +849,7 @@ impl ServerHandler for MeridianTools {
             .with_instructions(
                 "Meridian captures a project's architecture through an interview. If the user has no \
                  account or API key yet, start with `meridian_setup`. Start with \
-                 `meridian_projects` to find or create the project. Then call `meridian_next` \
+                 `meridian_contexts` and show the user the list: they choose a context, or create one, before anything else runs. Then call `meridian_next` \
                  repeatedly: it returns what is missing as questions. Answer from the repository \
                  where you can and ask the user where you cannot, then pass the answers back (as \
                  `answers` on `meridian_next`, or as facts with `meridian_submit`). Every question comes with an \
@@ -786,7 +884,7 @@ fn project_of(path: &str) -> Option<&str> {
 /// Saves a completed review's markdown report: where `save_to` says, else in the `reviews/` of the git
 /// repository (or architecture/design/admin folder) it belongs in, else the `reviews/` of `repo_path`. Adds `savedTo`, `projectVersion`,
 /// and `versionSource`, or `saveError`. Any other reply passes through.
-fn save_review(reply: Reply, p: &EvaluateParams) -> Reply {
+fn save_review(reply: Reply, p: &EvaluateParams, project: &str) -> Reply {
     let Reply::Ok(mut v) = reply else { return reply };
     let complete = v.get("status").and_then(Value::as_str) == Some("COMPLETE");
     if !complete || v.get("report").and_then(Value::as_str).is_none() {
@@ -813,7 +911,7 @@ fn save_review(reply: Reply, p: &EvaluateParams) -> Reply {
             }
         }
     };
-    apply_save(&mut v, &dir, &root, p.version.as_deref(), &p.project);
+    apply_save(&mut v, &dir, &root, p.version.as_deref(), project);
     Reply::Ok(v)
 }
 

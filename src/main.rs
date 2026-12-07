@@ -6,6 +6,7 @@
 mod backend;
 mod change;
 mod config;
+mod contexts;
 mod design_docs;
 mod install;
 mod review_report;

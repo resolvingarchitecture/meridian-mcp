@@ -42,7 +42,7 @@ agent --stdio MCP--> meridian-mcp --HTTPS--> meridian-backend
 
 | Tool                | Purpose                                                                | Entitlement |
 |---------------------|------------------------------------------------------------------------|-------------|
-| `meridian_projects` | List your projects, or create one (the user chooses its passphrase)    | Free        |
+| `meridian_contexts` | List contexts, select one for this folder, or create one (the user chooses) | Free   |
 | `meridian_next`     | Submit observations; get phase, gaps, inconsistencies, next questions  | Free        |
 | `meridian_submit`   | Submit facts or answers with source and confidence                     | Free        |
 | `meridian_evaluate` | Run an entitled service, or `quote_only` to see its price first        | Per service |
@@ -138,8 +138,18 @@ The version is read from `pom.xml`, `package.json`, `Cargo.toml`, or `pyproject.
 (default: the server's working directory); pass `version` when the project has none of those. The result's
 `saveError` says why a report was not saved.
 
-Call `meridian_projects` first to get the `project` ID. Every other tool takes that `project` and an
-optional `passphrase`; `meridian_projects` needs a passphrase only to create.
+### Contexts
+
+Nothing else runs until the user has chosen a context (a project's architecture).
+
+- `meridian_contexts` lists the contexts and which one this folder uses. The agent shows the list to the user, who chooses
+  one or asks for a new one; the agent then calls `select` or `create` with `chosen_by_user: true`.
+- The choice is remembered per working folder (in `contexts.json` in the config folder), so the next session in that folder
+  continues there. To change it, list and select again.
+- Every other tool uses the folder's context. It takes an optional `passphrase`. Naming a different context is refused:
+  switching is the user's choice, through `select`.
+- `meridian_projects` and the `project` parameter are now `meridian_contexts` and `context`; `project` is still accepted
+  as a parameter name.
 
 ## Install
 
