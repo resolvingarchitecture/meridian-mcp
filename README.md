@@ -95,6 +95,16 @@ opens the web app's `/claim` page and enters the key. The steps below are the em
 3. `buy_credits`: N credits, paid in Bitcoin. Returns the address, amount in sats, a `bitcoin:` URI and the expiry. The
    user pays from their own wallet; `purchase_status` reports `PAID` once it confirms.
 
+### Design documents
+
+`meridian_evaluate` with `service: "extract_design"` and `design_folder` reads the design documents in a folder and
+records the components and relationships they define as discovered; the user approves them when `meridian_next` asks.
+
+- It reads plain text only: `.md`, `.adoc`, `.rst`, `.txt`, `.puml`, `.plantuml`, `.mmd`, `.mermaid`. Hidden folders,
+  `node_modules`, `target`, `build`, `dist`, `out`, `vendor`, `reviews` and links are not entered.
+- The text is sent for that one call and is not stored. Call with `quote_only` first: the price follows the size.
+- One extraction takes about 270 KB of text and at most 200 files; the rest is listed under `notSent` to run separately.
+
 ### Review reports
 
 A finished review comes back as a markdown `report`, and `meridian_evaluate` saves it straight away, so
