@@ -169,9 +169,14 @@ pub struct SubmitParams {
 #[derive(Deserialize, JsonSchema)]
 pub struct EvaluateParams {
     pub project: String,
-    /// Service to run: `review_full` (the whole project) or `review_intermediate` (the changes since the last review, compared with the
-    /// architecture and the last full review). Other services are not available through the MCP yet.
+    /// Service to run: `review_full` (the whole project), `review_intermediate` (the changes since the last review, compared with the
+    /// architecture and the last full review), or `extract_design` (read the design documents in `design_folder` and record the
+    /// components they define, for the user to approve). Other services are not available through the MCP yet.
     pub service: String,
+    /// `extract_design` only: the folder that holds the design documents (Markdown, AsciiDoc, reStructuredText, plain text, PlantUML,
+    /// Mermaid), absolute or relative to `repo_path`. Ask the user where it is; never guess. The text is sent for the one call and is
+    /// not stored. Call with `quote_only` first: the price follows the size of the documents.
+    pub design_folder: Option<String>,
     /// `review_intermediate` only: the git ref (branch, tag, or commit) to review all changes since, committed or
     /// not. When omitted, the uncommitted changes are reviewed, or the last commit when there are none.
     pub base: Option<String>,
@@ -435,7 +440,8 @@ impl MeridianTools {
     #[tool(description = "Run a Meridian review against the project: `review_full` for the whole project, or \
         `review_intermediate` for the changes since the last review (the git diff since `base`, else since the last revision Meridian reviewed, \
         else the uncommitted changes, else the last commit), checked for architectural drift against the model and the last \
-        full review; run a full review first. The diff is not stored; after the review the files it touched replace the \
+        full review; run a full review first. `extract_design` reads the design documents in `design_folder` and records the \
+        components they define as discovered, for the user to approve (it is priced from their size: use `quote_only` first). The diff is not stored; after the review the files it touched replace the \
         stored source evidence (deleted ones are removed), so the next change starts from where this one ended. \
         Waits for the result. A finished review comes back as a markdown \
         `report`, and is saved straight away: in `save_to` if given, otherwise in the `reviews/` \
@@ -453,12 +459,19 @@ impl MeridianTools {
         self.watch(&p.project, p.repo_path.as_deref());
         let held = self.session.resolve(p.passphrase.clone());
         let intermediate = is_intermediate(&p.service);
-        let service = if intermediate { "REVIEW_INTERMEDIATE".to_string() } else { p.service.clone() };
+        let extract = is_extract_design(&p.service);
+        let service = if intermediate {
+            "REVIEW_INTERMEDIATE".to_string()
+        } else if extract {
+            "EXTRACT_DESIGN".to_string()
+        } else {
+            p.service.clone()
+        };
         let quote_only = p.quote_only.unwrap_or(false);
         let fail = |e: String| Ok(CallToolResult::error(vec![ContentBlock::text(e)]));
 
-        // Source evidence is only touched for a real review, never for a quote.
-        let sync_flag = !quote_only && p.sync_evidence.unwrap_or(!intermediate);
+        // Source evidence is only touched for a real review, never for a quote or a design extraction.
+        let sync_flag = !quote_only && !extract && p.sync_evidence.unwrap_or(!intermediate);
         let mut sync_report: Vec<Value> = Vec::new();
         let mut stored: Option<crate::change::StoredEvidence> = None;
         let root = if intermediate || sync_flag {
@@ -527,6 +540,7 @@ impl MeridianTools {
         }
 
         let mut change: Option<crate::change::Change> = None;
+        let mut design_left_out: Vec<String> = Vec::new();
         let body = if intermediate {
             // An intermediate review is priced from the change, so a quote needs it too. The diff is read from the local
             // repository here and sent for the one review; it is not stored.
@@ -556,6 +570,33 @@ impl MeridianTools {
                         options["quoteOnly"] = json!(true);
                     }
                     change = Some(c);
+                    json!({ "service": service, "options": options })
+                }
+                Err(e) => return fail(e),
+            }
+        } else if extract {
+            // The design documents are read from the folder the user named and sent for this call only.
+            let Some(folder) = p.design_folder.as_deref().filter(|f| !f.trim().is_empty()) else {
+                return fail("design_folder is required for extract_design: the folder that holds the design documents. Ask the user where it is.".to_string());
+            };
+            let folder = {
+                let given = std::path::PathBuf::from(folder);
+                if given.is_absolute() {
+                    given
+                } else {
+                    match repo_root(p.repo_path.as_deref()) {
+                        Ok(root) => root.join(given),
+                        Err(e) => return fail(e),
+                    }
+                }
+            };
+            match crate::design_docs::collect(&folder) {
+                Ok(found) => {
+                    design_left_out = found.left_out;
+                    let mut options = json!({ "documents": found.documents });
+                    if quote_only {
+                        options["quoteOnly"] = json!(true);
+                    }
                     json!({ "service": service, "options": options })
                 }
                 Err(e) => return fail(e),
@@ -627,6 +668,9 @@ impl MeridianTools {
             }
             if let Some(note) = note {
                 v["note"] = json!(note);
+            }
+            if !design_left_out.is_empty() {
+                v["notSent"] = json!(design_left_out);
             }
             if let Some(covered) = covered {
                 v["changeReviewed"] = json!(covered);
@@ -774,6 +818,11 @@ fn save_review(reply: Reply, p: &EvaluateParams) -> Reply {
 }
 
 /// Whether `service` names the intermediate (single change) review, in any of the spellings an agent is likely to use.
+fn is_extract_design(service: &str) -> bool {
+    let norm = service.trim().to_uppercase().replace(['-', ' '], "_");
+    matches!(norm.as_str(), "EXTRACT_DESIGN" | "DESIGN_EXTRACTION")
+}
+
 fn is_intermediate(service: &str) -> bool {
     let norm = service.trim().to_uppercase().replace(['-', ' '], "_");
     matches!(norm.as_str(), "REVIEW_INTERMEDIATE" | "INTERMEDIATE" | "INTERMEDIATE_REVIEW" | "CHANGE_REVIEW")
