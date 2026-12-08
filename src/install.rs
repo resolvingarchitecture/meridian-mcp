@@ -85,6 +85,11 @@ pub struct Report {
 
 /// Adds (or, with `remove`, takes out) the `meridian` entry for every agent found, or only `only` when given.
 pub fn run(env: &Env, command: &Path, only: Option<&str>, remove: bool, dry_run: bool) -> Result<Vec<Report>> {
+    run_as(SERVER, env, command, only, remove, dry_run)
+}
+
+/// The same, under another entry name: the host that mounts these tools installs itself as `platform-mcp`.
+pub fn run_as(server: &str, env: &Env, command: &Path, only: Option<&str>, remove: bool, dry_run: bool) -> Result<Vec<Report>> {
     let all = targets(env);
     if let Some(name) = only {
         let wanted = normalise(name);
@@ -97,7 +102,7 @@ pub fn run(env: &Env, command: &Path, only: Option<&str>, remove: bool, dry_run:
         if only.is_some_and(|name| normalise(name) != normalise(target.name)) {
             continue;
         }
-        let outcome = apply(&target, command, remove, dry_run);
+        let outcome = apply(server, &target, command, remove, dry_run);
         reports.push(Report { agent: target.name, file: target.file.clone(), outcome });
     }
     Ok(reports)
@@ -107,13 +112,13 @@ fn normalise(name: &str) -> String {
     name.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_lowercase()
 }
 
-fn apply(target: &Target, command: &Path, remove: bool, dry_run: bool) -> Outcome {
+fn apply(server: &str, target: &Target, command: &Path, remove: bool, dry_run: bool) -> Outcome {
     let present = target.file.is_file();
     let dir_exists = target.file.parent().is_some_and(Path::is_dir);
     if !present && !(target.create_when_dir_exists && dir_exists) {
         return Outcome::NotInstalled;
     }
-    match edit(target, command, remove, dry_run, present) {
+    match edit(server, target, command, remove, dry_run, present) {
         Ok(outcome) => outcome,
         Err(e) => Outcome::Skipped(format!("{e:#}")),
     }
@@ -137,7 +142,7 @@ fn entry(shape: Shape, command: &Path, existing: Option<&Value>) -> Value {
     Value::Object(map)
 }
 
-fn edit(target: &Target, command: &Path, remove: bool, dry_run: bool, present: bool) -> Result<Outcome> {
+fn edit(server: &str, target: &Target, command: &Path, remove: bool, dry_run: bool, present: bool) -> Result<Outcome> {
     let key = match target.shape {
         Shape::McpServers => "mcpServers",
         Shape::VsCode => "servers",
@@ -150,20 +155,20 @@ fn edit(target: &Target, command: &Path, remove: bool, dry_run: bool, present: b
     let Some(object) = root.as_object_mut() else { bail!("the file does not hold a JSON object, so it was left alone") };
 
     let outcome = if remove {
-        let removed = object.get_mut(key).and_then(Value::as_object_mut).and_then(|servers| servers.shift_remove(SERVER));
+        let removed = object.get_mut(key).and_then(Value::as_object_mut).and_then(|servers| servers.shift_remove(server));
         if removed.is_some() { Outcome::Removed } else { return Ok(Outcome::NotThere) }
     } else {
         let servers = object.entry(key).or_insert_with(|| Value::Object(Map::new()));
         let Some(servers) = servers.as_object_mut() else { bail!("{key:?} in the file is not an object, so it was left alone") };
-        let new = entry(target.shape, command, servers.get(SERVER));
-        match servers.get(SERVER) {
+        let new = entry(target.shape, command, servers.get(server));
+        match servers.get(server) {
             Some(old) if *old == new => return Ok(Outcome::Unchanged),
             Some(_) => {
-                servers.insert(SERVER.into(), new);
+                servers.insert(server.into(), new);
                 Outcome::Updated
             }
             None => {
-                servers.insert(SERVER.into(), new);
+                servers.insert(server.into(), new);
                 Outcome::Added
             }
         }

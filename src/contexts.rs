@@ -86,7 +86,7 @@ pub fn entries(reply: &serde_json::Value) -> Vec<(String, Option<String>)> {
     list.map(|a| {
         a.iter()
             .filter_map(|e| {
-                let id = e.get("projectId").or_else(|| e.get("id")).and_then(|v| v.as_str())?.to_owned();
+                let id = e.get("contextId").or_else(|| e.get("projectId")).or_else(|| e.get("id")).and_then(|v| v.as_str())?.to_owned();
                 Some((id, e.get("name").and_then(|v| v.as_str()).map(str::to_owned)))
             })
             .collect()
