@@ -160,7 +160,15 @@ fn edit(server: &str, target: &Target, command: &Path, remove: bool, dry_run: bo
     } else {
         let servers = object.entry(key).or_insert_with(|| Value::Object(Map::new()));
         let Some(servers) = servers.as_object_mut() else { bail!("{key:?} in the file is not an object, so it was left alone") };
-        let new = entry(target.shape, command, servers.get(server));
+        // A new entry under another name starts with the API key of the `meridian` entry, so one install is enough.
+        let seeded = match servers.get(server) {
+            None if server != SERVER => servers
+                .get(SERVER)
+                .and_then(|old| old.get("env")?.get("MERIDIAN_API_KEY"))
+                .map(|key| json!({ "env": { "MERIDIAN_API_KEY": key } })),
+            _ => None,
+        };
+        let new = entry(target.shape, command, servers.get(server).or(seeded.as_ref()));
         match servers.get(server) {
             Some(old) if *old == new => return Ok(Outcome::Unchanged),
             Some(_) => {
@@ -359,6 +367,22 @@ mod tests {
         assert_eq!(std::fs::read_to_string(desktop(&h)).unwrap(), "{}");
         assert!(!PathBuf::from(format!("{}.meridian-backup", desktop(&h).display())).exists());
         assert!(describe(&reports, false, true).contains("would be added"));
+    }
+
+    #[test]
+    fn another_entry_name_starts_with_the_meridian_entrys_api_key_and_never_overwrites_its_own() {
+        let h = home();
+        write(&desktop(&h), r#"{ "mcpServers": { "meridian": { "command": "/old", "args": ["serve"], "env": { "MERIDIAN_API_KEY": "k1", "OTHER": "x" } } } }"#);
+        run_as("vitruvai-mcp", &env(&h), &exe(), None, false, false).unwrap();
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(desktop(&h)).unwrap()).unwrap();
+        assert_eq!(v["mcpServers"]["vitruvai-mcp"]["env"]["MERIDIAN_API_KEY"], "k1");
+        assert!(v["mcpServers"]["vitruvai-mcp"]["env"].get("OTHER").is_none(), "only the key is copied");
+        assert_eq!(v["mcpServers"]["meridian"]["env"]["MERIDIAN_API_KEY"], "k1", "the meridian entry is untouched");
+
+        write(&desktop(&h), r#"{ "mcpServers": { "meridian": { "env": { "MERIDIAN_API_KEY": "k2" } }, "vitruvai-mcp": { "env": { "MERIDIAN_API_KEY": "mine" } } } }"#);
+        run_as("vitruvai-mcp", &env(&h), &exe(), None, false, false).unwrap();
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(desktop(&h)).unwrap()).unwrap();
+        assert_eq!(v["mcpServers"]["vitruvai-mcp"]["env"]["MERIDIAN_API_KEY"], "mine");
     }
 
     #[test]
