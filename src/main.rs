@@ -3,21 +3,9 @@
 //! A stateless client: stdio MCP toward the agent, authenticated HTTPS toward
 //! `meridian-backend`. It holds no copy of the Architecture Model and makes no AI calls.
 
-mod backend;
-mod change;
-mod config;
-mod contexts;
-mod design_docs;
-mod install;
-mod review_report;
-mod review_sync;
-mod secrets;
-mod session;
-mod store;
-mod setup;
-mod tools;
 
 use anyhow::Result;
+use meridian_mcp::{backend, config, install, store, tools};
 use clap::{Parser, Subcommand};
 use rmcp::{ServiceExt, transport::stdio};
 
