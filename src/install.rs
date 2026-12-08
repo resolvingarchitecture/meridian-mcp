@@ -204,15 +204,20 @@ fn edit(server: &str, target: &Target, command: &Path, remove: bool, dry_run: bo
 
 /// The lines `install` prints.
 pub fn describe(reports: &[Report], remove: bool, dry_run: bool) -> String {
+    describe_as("Meridian", reports, remove, dry_run)
+}
+
+/// The same lines for a connector with another name, such as `vitruvai-mcp`.
+pub fn describe_as(name: &str, reports: &[Report], remove: bool, dry_run: bool) -> String {
     let mut out = String::new();
     let would = if dry_run { "would be " } else { "" };
     for r in reports {
         let line = match &r.outcome {
-            Outcome::Added => format!("{}: Meridian {would}added ({})", r.agent, r.file.display()),
-            Outcome::Updated => format!("{}: Meridian {would}updated to this program ({})", r.agent, r.file.display()),
+            Outcome::Added => format!("{}: {name} {would}added ({})", r.agent, r.file.display()),
+            Outcome::Updated => format!("{}: {name} {would}updated to this program ({})", r.agent, r.file.display()),
             Outcome::Unchanged => format!("{}: already set up", r.agent),
-            Outcome::Removed => format!("{}: Meridian {would}removed ({})", r.agent, r.file.display()),
-            Outcome::NotThere => format!("{}: Meridian was not set up", r.agent),
+            Outcome::Removed => format!("{}: {name} {would}removed ({})", r.agent, r.file.display()),
+            Outcome::NotThere => format!("{}: {name} was not set up", r.agent),
             Outcome::NotInstalled => format!("{}: not found on this machine", r.agent),
             Outcome::Skipped(why) => format!("{}: skipped ({why}; {})", r.agent, r.file.display()),
         };
@@ -224,7 +229,7 @@ pub fn describe(reports: &[Report], remove: bool, dry_run: bool) -> String {
     if !any_found && !remove {
         out.push_str("\nNo supported agent was found. Add this to your agent's MCP configuration by hand:\n  command: this program's full path\n  args: [\"serve\"]\n");
     } else if changed && !dry_run {
-        out.push_str(if remove { "\nRestart your agent to finish.\n" } else { "\nRestart your agent, then ask it to set up Meridian.\n" });
+        out.push_str(&if remove { "\nRestart your agent to finish.\n".to_string() } else { format!("\nRestart your agent, then ask it to set up {name}.\n") });
     }
     out
 }
