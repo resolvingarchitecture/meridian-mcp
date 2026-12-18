@@ -27,7 +27,7 @@ pub struct MeridianTools {
     store: crate::store::Store,
     /// The context the user chose for each working folder.
     contexts: crate::contexts::Choices,
-    /// Why the credential store could not be read at startup, shown by `meridian_setup` so it is not silent.
+    /// Why the credential store could not be read at startup, shown by `vitruvai_setup` so it is not silent.
     store_warning: Option<String>,
 }
 
@@ -459,7 +459,7 @@ impl MeridianTools {
         address and amount for the user to pay from their own wallet; `purchase_status` checks it (PAID when \
         confirmed). Ask the user to choose and supply the password; it is never stored. Needs no API key for the \
         first two actions.")]
-    async fn meridian_setup(&self, p: Parameters<crate::setup::SetupParams>) -> Result<CallToolResult, McpError> {
+    async fn vitruvai_setup(&self, p: Parameters<crate::setup::SetupParams>) -> Result<CallToolResult, McpError> {
         let outcome = crate::setup::run(&self.backend, &self.session, &self.store, p.0).await;
         let text = match outcome {
             Ok(mut v) => {
@@ -476,7 +476,7 @@ impl MeridianTools {
         Ok(CallToolResult::error(vec![ContentBlock::text(text)]))
     }
 
-    #[tool(description = "Show the signed-in account: the user's name, how many credits they have and what one run of \
+    #[tool(description = "Show the signed-in account: the user's name, how many credits they can spend, how many are locked while a human review is under way (taken when it is delivered, returned if it is cancelled), and what one run of \
         each service costs (and whether they can afford it), how many reviews they have run, and how many projects \
         they have. Takes no arguments and needs no passphrase. Call it before `meridian_evaluate` to check the user \
         has enough credits.")]
@@ -848,7 +848,7 @@ impl ServerHandler for MeridianTools {
             .with_server_info(Implementation::new("meridian-mcp", env!("CARGO_PKG_VERSION")))
             .with_instructions(
                 "Meridian captures a project's architecture through an interview. If the user has no \
-                 account or API key yet, start with `meridian_setup`. Start with \
+                 account or API key yet, start with `vitruvai_setup`. Start with \
                  `meridian_contexts` and show the user the list: they choose a context, or create one, before anything else runs. Then call `meridian_next` \
                  repeatedly: it returns what is missing as questions. Answer from the repository \
                  where you can and ask the user where you cannot, then pass the answers back (as \

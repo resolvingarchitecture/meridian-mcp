@@ -1,4 +1,4 @@
-//! `meridian_setup`: create an account, get an API key, and buy credits with Bitcoin, so an agent can take a
+//! `vitruvai_setup`: create an account, get an API key, and buy credits with Bitcoin, so an agent can take a
 //! user from nothing to a funded account. The password is used for one call and never kept.
 
 use reqwest::Method;
@@ -94,7 +94,7 @@ async fn create_account(backend: &Backend, p: SetupParams) -> Outcome {
             "created": true,
             "username": username,
             "next": "Meridian emailed a verification link to the address given. Ask the user to open it, then call \
-                     `meridian_setup` with action `request_api_key`. The account cannot sign in until it is verified."
+                     `vitruvai_setup` with action `request_api_key`. The account cannot sign in until it is verified."
         }));
     }
     let mut msg = failure("Account was not created", &r);
@@ -160,7 +160,7 @@ async fn buy_credits(backend: &Backend, p: SetupParams) -> Outcome {
         Reply::Ok(mut v) => {
             v["next"] = json!(
                 "Show the user the address, the amount in sats (or the bitcoinUri) and when the request expires. They \
-                 pay from their own wallet; this tool cannot send Bitcoin. After they pay, call `meridian_setup` with \
+                 pay from their own wallet; this tool cannot send Bitcoin. After they pay, call `vitruvai_setup` with \
                  action `purchase_status` and this purchaseId until status is PAID (it waits for confirmations)."
             );
             Ok(v)
@@ -237,7 +237,7 @@ async fn signup_with_bitcoin(backend: &Backend, session: &Session, store: &Store
          wallet; this tool cannot send Bitcoin. The amount is the minimum, not a fixed price: if they send more, they \
          get more credits (usdPerCredit each, rounded down), so ask whether they want to send more. Sending less than \
          the minimum buys nothing. The account does not exist for use until the payment confirms. The sign-up is saved \
-         locally (see `stored`), so it survives this server restarting. Then call `meridian_setup` with action \
+         locally (see `stored`), so it survives this server restarting. Then call `vitruvai_setup` with action \
          `request_api_key` or `signup_status` until it reports the API key."
     );
     Ok(v)

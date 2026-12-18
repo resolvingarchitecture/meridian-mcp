@@ -18,7 +18,7 @@ DESCRIPTION = ("Your coding agent interviews your project for the architecture M
                "code, and tracks a score and a task list that improve as you fix things.")
 
 TOOLS = [
-    ("meridian_setup", "Sign up and buy credits: Bitcoin from your own wallet, or by email, then your API key."),
+    ("vitruvai_setup", "Sign up and buy credits: Bitcoin from your own wallet, or by email, then your API key."),
     ("meridian_account", "Show your credit balance, what each review costs, and your reviews so far."),
     ("meridian_projects", "List your Meridian projects or create one."),
     ("meridian_next", "Send what your agent found, answer the questions Meridian asks, and see what is still missing."),

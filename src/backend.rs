@@ -25,7 +25,7 @@ pub enum Reply {
 pub struct Backend {
     http: reqwest::Client,
     config: Config,
-    /// The API key: from the environment, or obtained at runtime by `meridian_setup`. Memory only.
+    /// The API key: from the environment, or obtained at runtime by `vitruvai_setup`. Memory only.
     api_key: Mutex<Option<String>>,
 }
 
@@ -72,7 +72,7 @@ impl Backend {
     }
 
     /// Call an endpoint under the backend's `/api` root that is not part of the MCP API, with an optional bearer
-    /// credential. Used only by `meridian_setup`; the body and the reply are never logged.
+    /// credential. Used only by `vitruvai_setup`; the body and the reply are never logged.
     pub async fn raw(
         &self,
         method: Method,
@@ -117,7 +117,7 @@ impl Backend {
         let url = format!("{}/mcp/v1{}", self.config.api_url.trim_end_matches('/'), path);
         let Some(api_key) = self.api_key() else {
             return Reply::Failed(
-                "No Meridian API key is set. Call `meridian_setup` to create an account and get one, or set \
+                "No Meridian API key is set. Call `vitruvai_setup` to create an account and get one, or set \
                  MERIDIAN_API_KEY."
                     .to_string(),
             );

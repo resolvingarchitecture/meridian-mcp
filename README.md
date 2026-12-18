@@ -48,11 +48,11 @@ agent --stdio MCP--> meridian-mcp --HTTPS--> meridian-backend
 | `meridian_evaluate` | Run an entitled service, or `quote_only` to see its price first        | Per service |
 | `meridian_model`    | Read the current model, completeness map, findings, and decisions      | Free        |
 | `meridian_account`  | Show your credits, the least a run costs, your usage and projects      | Free        |
-| `meridian_setup`    | Create an account, get an API key, buy credits with Bitcoin            | Free        |
+| `vitruvai_setup`    | Create an account, get an API key, buy credits with Bitcoin            | Free        |
 
 ### Local credentials
 
-`meridian_setup` keeps what must not be lost between sessions: the account's API key, and, from the moment a pay-first
+`vitruvai_setup` keeps what must not be lost between sessions: the account's API key, and, from the moment a pay-first
 sign-up is created, its claim secret (the only way back into a sign-up whose payment has not arrived yet). They go
 before anything is shown to the agent, so a crash or restart between "pay this" and "payment arrived" loses nothing.
 The next start picks them up: `request_api_key` or `signup_status` resumes the sign-up, and the stored key is used
@@ -84,7 +84,7 @@ address and amount; the user pays from their own wallet; `signup_status` then wa
 and starts using it. Payment through the agent is Bitcoin only; a card (charged in US dollars) works in the web app, where the account can be created first. The first payment must be worth at least 20 USD; that is a minimum, not a price, and a Bitcoin payment of more buys more credits at the credit rate (rounded down). The account has no email or password until the person
 opens the web app's `/claim` page and enters the key. The steps below are the email route.
 
-`MERIDIAN_API_KEY` is optional. With no key the server still starts, and `meridian_setup` walks a new user through:
+`MERIDIAN_API_KEY` is optional. With no key the server still starts, and `vitruvai_setup` walks a new user through:
 
 1. `create_account`: email, password, optional username. Meridian emails a verification link. Production sign-up is
    protected by a Cloudflare Turnstile check that only a browser can pass; if it refuses the call, the user signs up in
@@ -184,7 +184,7 @@ packages): double-click on Windows; it runs `install.ps1`.
 
 | Variable           | Purpose                                          | Default                                              |
 |--------------------|--------------------------------------------------|------------------------------------------------------|
-| `MERIDIAN_API_KEY` | API key from `meridian-web` or `meridian_setup` (never logged) | optional; wins over the stored key    |
+| `MERIDIAN_API_KEY` | API key from `meridian-web` or `vitruvai_setup` (never logged) | optional; wins over the stored key    |
 | `MERIDIAN_MCP_HOME` | Folder for the local credential store                          | the user's config folder (below)       |
 | `MERIDIAN_VAULT_PASSWORD` | Encrypts the credential store when set                    | unset: the file is not encrypted       |
 | `MERIDIAN_API_URL` | Backend base URL                                 | `https://resolvingarchitecture.io/apps/meridian/api` |
@@ -235,7 +235,7 @@ smoke-tests a package for the current machine only. The builds are not code-sign
 |------------------|---------------------------------------------------------|
 | `src/main.rs`    | CLI entry point (Clap) and stdio MCP server startup     |
 | `src/tools.rs`   | The MCP tools, each forwarding to the backend           |
-| `src/setup.rs`   | `meridian_setup`: account, API key, Bitcoin credits     |
+| `src/setup.rs`   | `vitruvai_setup`: account, API key, Bitcoin credits     |
 | `src/backend.rs` | HTTPS client for `meridian-backend`; classifies replies |
 | `src/session.rs` | In-memory passphrase holder (never persisted)           |
 | `src/store.rs`   | Local credential store: private file, optional encryption |

@@ -6,7 +6,7 @@ use anyhow::Result;
 #[derive(Clone)]
 pub struct Config {
     pub api_url: String,
-    /// Absent until the user has an account; `meridian_setup` can obtain one at runtime.
+    /// Absent until the user has an account; `vitruvai_setup` can obtain one at runtime.
     pub api_key: Option<String>,
 }
 
