@@ -173,6 +173,35 @@ pub struct SubmitParams {
 }
 
 #[derive(Deserialize, JsonSchema)]
+pub struct HumanReviewParams {
+    /// What to do: `quote` (price a review; nothing is held or charged), `list` (the user's requests), `get` (one request),
+    /// `confirm` (the user accepts the quote and the consent text; the credits are locked), `cancel` (before delivery; locked
+    /// credits go back), or `result` (the reviewer's verdict and changes, once delivered).
+    pub action: String,
+    /// `quote` only: `manual` (a human architect reviews an automated full review the user already has) or `full_service`
+    /// (the architect does the whole review, including interviewing the user over video).
+    pub kind: Option<String>,
+    /// `quote` only: `standard` (10 business days, the default) or `priority` (5 business days, twice the price).
+    pub turnaround: Option<String>,
+    /// `quote` for a `manual` review only: the `evaluationId` of the full review the architect should review. It is in the result
+    /// of `meridian_evaluate` and in the saved report's header.
+    pub evaluation_id: Option<String>,
+    /// `get`, `confirm`, `cancel` and `result`: the `requestId` a quote returned.
+    pub request_id: Option<String>,
+    /// `confirm` only: `true` only after you showed the user the quote's `consent` text, word for word, and they agreed to it.
+    /// It lets Resolving Architecture's reviewer read a snapshot of the project's model, documents and report. Never send it
+    /// for them, and never send it without showing the text.
+    pub consent: Option<bool>,
+    /// See `meridian_next`: normally left out.
+    #[serde(alias = "project")]
+    pub context: Option<String>,
+    /// The user's Architecture Passphrase: needed for `quote`, `confirm` and `result`. Ask the user if you do not have it.
+    pub passphrase: Option<String>,
+    /// The folder of the repository this project is, if it is not the connector's working directory.
+    pub repo_path: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 pub struct EvaluateParams {
     /// See `meridian_next`: normally left out.
     #[serde(alias = "project")]
@@ -482,6 +511,78 @@ impl MeridianTools {
         has enough credits.")]
     async fn meridian_account(&self) -> Result<CallToolResult, McpError> {
         self.forward(Method::GET, "/account".into(), None, None, false, None).await
+    }
+
+    #[tool(description = "Ask a human architect to review a project, paid in credits. `manual`: the architect reviews an \
+        automated full review the user already has, can amend its findings and adds a verdict; the automated report stays \
+        unchanged. `full_service`: the architect does the whole review, including interviewing the user over video. \
+        Flow: `quote` first (free; the price follows the size of what Meridian holds, and the answer shows how it was worked \
+        out and the consent text); tell the user the price and what they get; if they want it, show them the `consent` text \
+        word for word and ask them to accept it; only then `confirm` with `consent: true`. Confirming locks the credits \
+        (they show as locked in `vitruvai_account`); they are taken when the review is delivered and returned if the user \
+        cancels or the deadline is missed. `get` and `list` show progress; when the status is DELIVERED, `result` returns the \
+        reviewer's verdict and changes. Human review does not run automatically, and nothing is charged until the user \
+        confirms.")]
+    async fn meridian_human_review(&self, p: Parameters<HumanReviewParams>) -> Result<CallToolResult, McpError> {
+        let p = p.0;
+        let fail = |e: String| Ok(CallToolResult::error(vec![ContentBlock::text(e)]));
+        let id = |p: &HumanReviewParams| -> Result<String, String> {
+            let id = p.request_id.clone().unwrap_or_default();
+            if !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                Ok(id)
+            } else {
+                Err("`request_id` is needed: the `requestId` a quote returned.".to_string())
+            }
+        };
+        match p.action.as_str() {
+            "quote" => {
+                let Some(kind) = p.kind.clone() else {
+                    return fail("`kind` is needed: `manual` or `full_service`.".into());
+                };
+                let project = match self.context_for(p.context.as_deref(), p.repo_path.as_deref()) {
+                    Ok(id) => id,
+                    Err(e) => return fail(e),
+                };
+                self.watch(&project, p.repo_path.as_deref());
+                self.forward(
+                    Method::POST,
+                    format!("/projects/{project}/human-reviews/quote"),
+                    Some(json!({ "kind": kind, "turnaround": p.turnaround, "evaluationId": p.evaluation_id })),
+                    p.passphrase,
+                    false,
+                    None,
+                )
+                .await
+            }
+            "list" => self.forward(Method::GET, "/human-reviews".into(), None, None, false, None).await,
+            "get" => match id(&p) {
+                Ok(id) => self.forward(Method::GET, format!("/human-reviews/{id}"), None, None, false, None).await,
+                Err(e) => fail(e),
+            },
+            "confirm" => match id(&p) {
+                Ok(id) => {
+                    self.forward(
+                        Method::POST,
+                        format!("/human-reviews/{id}/confirm"),
+                        Some(json!({ "consent": p.consent })),
+                        p.passphrase,
+                        true,
+                        None,
+                    )
+                    .await
+                }
+                Err(e) => fail(e),
+            },
+            "cancel" => match id(&p) {
+                Ok(id) => self.forward(Method::POST, format!("/human-reviews/{id}/cancel"), Some(json!({})), None, true, None).await,
+                Err(e) => fail(e),
+            },
+            "result" => match id(&p) {
+                Ok(id) => self.forward(Method::GET, format!("/human-reviews/{id}/result"), None, p.passphrase, false, None).await,
+                Err(e) => fail(e),
+            },
+            other => fail(format!("Unknown action `{other}`. Use `quote`, `list`, `get`, `confirm`, `cancel` or `result`.")),
+        }
     }
 
     #[tool(description = "Submit observations (and answers to earlier questions) about the project \
@@ -987,5 +1088,98 @@ mod project_path_tests {
         assert_eq!(project_of("/projects/abc-123"), Some("abc-123"));
         assert_eq!(project_of("/account"), None);
         assert_eq!(project_of("/projects/"), None);
+    }
+}
+
+#[cfg(test)]
+mod human_review_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Mutex;
+
+    /// A one-thread HTTP server that answers 200 with `{}` and records each request's line, passphrase header and body.
+    fn serve() -> (String, Arc<Mutex<Vec<(String, bool, String)>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let mut buf = [0u8; 16384];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                let line = head.lines().next().unwrap_or("").to_owned();
+                let body = head.split("\r\n\r\n").nth(1).unwrap_or("").to_owned();
+                let passphrase = head.to_lowercase().contains("x-architecture-passphrase: pw");
+                log.lock().unwrap().push((line, passphrase, body));
+                let reply = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+                let _ = stream.write_all(reply.as_bytes());
+            }
+        });
+        (addr, seen)
+    }
+
+    fn tools(addr: &str) -> MeridianTools {
+        let backend = Backend::new(crate::config::Config { api_url: addr.to_owned(), api_key: Some("key".to_owned()) }).unwrap();
+        MeridianTools::new(backend, crate::store::Store::open("http://unused.invalid"))
+    }
+
+    fn params(v: Value) -> Parameters<HumanReviewParams> {
+        Parameters(serde_json::from_value(v).unwrap())
+    }
+
+    fn text(r: &CallToolResult) -> String {
+        serde_json::to_string(r).unwrap()
+    }
+
+    #[tokio::test]
+    async fn each_action_calls_its_route_with_what_it_needs() {
+        let (addr, seen) = serve();
+        let t = tools(&addr);
+        let id = "3f2c0a52-1d44-4a8e-9a57-0e5c2a2f6b10";
+
+        t.meridian_human_review(params(json!({ "action": "list" }))).await.unwrap();
+        t.meridian_human_review(params(json!({ "action": "get", "request_id": id }))).await.unwrap();
+        t.meridian_human_review(params(json!({ "action": "confirm", "request_id": id, "consent": true, "passphrase": "pw" }))).await.unwrap();
+        t.meridian_human_review(params(json!({ "action": "cancel", "request_id": id }))).await.unwrap();
+        t.meridian_human_review(params(json!({ "action": "result", "request_id": id, "passphrase": "pw" }))).await.unwrap();
+
+        // Starting up also reads the project list; only the human-review calls matter here.
+        let seen: Vec<_> = seen.lock().unwrap().iter().filter(|r| r.0.contains("/human-reviews")).cloned().collect();
+        assert_eq!(seen.len(), 5);
+        assert!(seen[0].0.starts_with("GET /mcp/v1/human-reviews "), "{}", seen[0].0);
+        assert!(seen[1].0.starts_with(&format!("GET /mcp/v1/human-reviews/{id} ")), "{}", seen[1].0);
+        assert!(seen[2].0.starts_with(&format!("POST /mcp/v1/human-reviews/{id}/confirm ")), "{}", seen[2].0);
+        assert!(seen[2].1, "confirm sends the passphrase");
+        assert!(seen[2].2.contains("\"consent\":true"), "{}", seen[2].2);
+        assert!(seen[3].0.starts_with(&format!("POST /mcp/v1/human-reviews/{id}/cancel ")), "{}", seen[3].0);
+        assert!(seen[4].0.starts_with(&format!("GET /mcp/v1/human-reviews/{id}/result ")), "{}", seen[4].0);
+        assert!(seen[4].1, "result sends the passphrase");
+    }
+
+    #[tokio::test]
+    async fn a_request_id_that_is_not_an_id_is_refused_before_anything_is_sent() {
+        let (addr, seen) = serve();
+        let t = tools(&addr);
+        for bad in ["", "../account", "a/b", "x?y=1"] {
+            let r = t.meridian_human_review(params(json!({ "action": "get", "request_id": bad }))).await.unwrap();
+            assert!(text(&r).contains("request_id"), "{bad}");
+        }
+        let r = t.meridian_human_review(params(json!({ "action": "confirm" }))).await.unwrap();
+        assert!(text(&r).contains("request_id"));
+        assert!(seen.lock().unwrap().iter().all(|r| !r.0.contains("/human-reviews")));
+    }
+
+    #[tokio::test]
+    async fn an_unknown_action_and_a_quote_without_a_kind_say_what_is_allowed() {
+        let (addr, seen) = serve();
+        let t = tools(&addr);
+        let r = t.meridian_human_review(params(json!({ "action": "buy" }))).await.unwrap();
+        assert!(text(&r).contains("quote"));
+        let r = t.meridian_human_review(params(json!({ "action": "quote" }))).await.unwrap();
+        assert!(text(&r).contains("full_service"));
+        assert!(seen.lock().unwrap().iter().all(|r| !r.0.contains("/human-reviews")));
     }
 }

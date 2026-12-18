@@ -20,11 +20,12 @@ DESCRIPTION = ("Your coding agent interviews your project for the architecture M
 TOOLS = [
     ("vitruvai_setup", "Sign up and buy credits: Bitcoin from your own wallet, or by email, then your API key."),
     ("meridian_account", "Show your credit balance, what each review costs, and your reviews so far."),
-    ("meridian_projects", "List your Meridian projects or create one."),
+    ("meridian_contexts", "List your Meridian projects or create one."),
     ("meridian_next", "Send what your agent found, answer the questions Meridian asks, and see what is still missing."),
     ("meridian_submit", "Record facts about the project directly."),
     ("meridian_model", "Read the architecture model, its completeness and open questions."),
     ("meridian_evaluate", "Run a full review or an intermediate review (a check after a commit) and save the report in your repository."),
+    ("meridian_human_review", "Ask a human architect to review an automated full review, or to do the whole review, paid in credits."),
 ]
 
 # Claude Desktop names its platforms the way Node does.

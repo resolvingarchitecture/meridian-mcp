@@ -46,6 +46,7 @@ agent --stdio MCP--> meridian-mcp --HTTPS--> meridian-backend
 | `meridian_next`     | Submit observations; get phase, gaps, inconsistencies, next questions  | Free        |
 | `meridian_submit`   | Submit facts or answers with source and confidence                     | Free        |
 | `meridian_evaluate` | Run an entitled service, or `quote_only` to see its price first        | Per service |
+| `meridian_human_review` | Ask a human architect to review a full review, or do the whole review; paid in credits | Per request |
 | `meridian_model`    | Read the current model, completeness map, findings, and decisions      | Free        |
 | `meridian_account`  | Show your credits, the least a run costs, your usage and projects      | Free        |
 | `vitruvai_setup`    | Create an account, get an API key, buy credits with Bitcoin            | Free        |
