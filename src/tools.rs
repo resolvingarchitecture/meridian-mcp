@@ -487,7 +487,10 @@ impl MeridianTools {
         only once: tell the user to keep it); `buy_credits` starts a Bitcoin purchase of N credits and returns the \
         address and amount for the user to pay from their own wallet; `purchase_status` checks it (PAID when \
         confirmed). Ask the user to choose and supply the password; it is never stored. Needs no API key for the \
-        first two actions.")]
+        first two actions. Creating an account needs the user to accept the service disclaimer: the first \
+        `create_account` or `signup_with_bitcoin` returns `terms_acceptance_required` with the text and version; \
+        show the text to the user word for word and repeat the call with `accept_terms` set to the version only \
+        after they explicitly agree. An existing account that must accept a new version uses action `accept_terms`.")]
     async fn vitruvai_setup(&self, p: Parameters<crate::setup::SetupParams>) -> Result<CallToolResult, McpError> {
         let outcome = crate::setup::run(&self.backend, &self.session, &self.store, p.0).await;
         let text = match outcome {

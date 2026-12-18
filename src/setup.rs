@@ -41,6 +41,11 @@ pub struct SetupParams {
     /// for this session, so they are only needed after a restart.
     pub signup: Option<String>,
     pub claim_secret: Option<String>,
+    /// `create_account`, `signup_with_bitcoin`, `accept_terms`: the version of the service disclaimer the user accepted.
+    /// Leave it out the first time: the result is `terms_acceptance_required`, with the disclaimer text and its version.
+    /// Show that text to the user word for word, and send this only after the user has explicitly agreed to it. Never
+    /// accept on the user's behalf. An existing account must accept a new version the same way (action `accept_terms`).
+    pub accept_terms: Option<String>,
 }
 
 /// The result of a setup call: a JSON value for the agent, or an error message.
@@ -54,9 +59,47 @@ pub async fn run(backend: &Backend, session: &Session, store: &Store, p: SetupPa
         "request_api_key" => request_api_key(backend, session, store, p).await,
         "buy_credits" => buy_credits(backend, p).await,
         "purchase_status" => purchase_status(backend, p).await,
+        "accept_terms" => accept_terms(backend, p).await,
         other => Err(format!(
-            "Unknown action `{other}`. Use `signup_with_bitcoin`, `signup_status`, `create_account`, `request_api_key`, `buy_credits` or `purchase_status`."
+            "Unknown action `{other}`. Use `signup_with_bitcoin`, `signup_status`, `create_account`, `request_api_key`, `buy_credits`, `purchase_status` or `accept_terms`."
         )),
+    }
+}
+
+/// The service disclaimer was not accepted: the text and version for the agent to show the user, who must agree first.
+fn terms_required(r: &Raw) -> Option<Value> {
+    let v = r.json();
+    if v.get("code").and_then(Value::as_str) != Some("TERMS_ACCEPTANCE_REQUIRED") {
+        return None;
+    }
+    let details = v.get("details").cloned().unwrap_or(Value::Null);
+    Some(json!({
+        "terms_acceptance_required": true,
+        "version": details.get("version"),
+        "text": details.get("text"),
+        "next": "Show the user this disclaimer word for word and ask whether they accept it. Only if they explicitly agree, \
+                 repeat this call with `accept_terms` set to the version above. Never accept on the user's behalf."
+    }))
+}
+
+/// An existing account accepts the current disclaimer. Without `accept_terms` it returns the text to show.
+async fn accept_terms(backend: &Backend, p: SetupParams) -> Outcome {
+    let Some(version) = p.accept_terms.as_deref().map(str::trim).filter(|v| !v.is_empty()) else {
+        return match backend.call(Method::GET, "/terms", None, None, false, None).await {
+            Reply::Ok(v) => Ok(json!({
+                "terms_acceptance_required": true,
+                "version": v.get("version"),
+                "text": v.get("text"),
+                "next": "Show the user this disclaimer word for word and ask whether they accept it. Only if they explicitly \
+                         agree, call `vitruvai_setup` with action `accept_terms` and `accept_terms` set to the version above. \
+                         Never accept on the user's behalf."
+            })),
+            other => Err(reply_message(other)),
+        };
+    };
+    match backend.call(Method::POST, "/terms/accept", Some(json!({ "version": version })), None, false, None).await {
+        Reply::Ok(_) => Ok(json!({ "accepted": true, "version": version })),
+        other => Err(reply_message(other)),
     }
 }
 
@@ -86,9 +129,12 @@ async fn create_account(backend: &Backend, p: SetupParams) -> Outcome {
     let username = p.username.as_deref().map(str::trim).filter(|u| !u.is_empty()).unwrap_or(&email).to_string();
     let body = json!({
         "username": username, "password": password, "email": email,
-        "phone": p.phone, "turnstileToken": p.turnstile_token,
+        "phone": p.phone, "turnstileToken": p.turnstile_token, "acceptTerms": p.accept_terms,
     });
     let r = backend.raw(Method::POST, "/user/create", Some(body), None, &[]).await?;
+    if let Some(required) = terms_required(&r) {
+        return Ok(required);
+    }
     if r.ok() {
         return Ok(json!({
             "created": true,
@@ -189,11 +235,15 @@ fn reply_message(reply: Reply) -> String {
 
 /// Pay-first: no email, password or captcha. The Bitcoin payment is what proves the sign-up is real.
 async fn signup_with_bitcoin(backend: &Backend, session: &Session, store: &Store, p: SetupParams) -> Outcome {
-    let body = match p.credits {
+    let mut body = match p.credits {
         Some(credits) => json!({ "credits": credits }),
         None => json!({}),
     };
+    body["acceptTerms"] = json!(p.accept_terms);
     let r = backend.raw(Method::POST, "/mcp/v1/signup", Some(body), None, &[]).await?;
+    if let Some(required) = terms_required(&r) {
+        return Ok(required);
+    }
     if !r.ok() {
         return Err(failure("Sign-up was not started", &r));
     }
@@ -344,3 +394,26 @@ const KEY_NEXT: &str = "The key is saved locally (see `stored`), so future sessi
 const KEY_NEXT_CLAIM: &str = "The key is saved locally (see `stored`), so future sessions pick it up without MERIDIAN_API_KEY. \
     It is shown here once, for the web app: this account has no email or password yet, so to sign in there the user opens \
     its 'Claim your account' page and enters the key. Do not paste it anywhere else or write it into the repository.";
+
+#[cfg(test)]
+mod terms_tests {
+    use super::*;
+
+    #[test]
+    fn a_refusal_for_the_disclaimer_becomes_a_question_for_the_user() {
+        let r = Raw {
+            status: 422,
+            text: r#"{"code":"TERMS_ACCEPTANCE_REQUIRED","details":{"version":"v1","text":"The text."}}"#.into(),
+        };
+        let v = terms_required(&r).expect("terms required");
+        assert_eq!(v["terms_acceptance_required"], true);
+        assert_eq!(v["version"], "v1");
+        assert_eq!(v["text"], "The text.");
+    }
+
+    #[test]
+    fn other_failures_are_not_mistaken_for_it() {
+        let r = Raw { status: 400, text: r#"{"code":"VALIDATION_FAILED"}"#.into() };
+        assert!(terms_required(&r).is_none());
+    }
+}
